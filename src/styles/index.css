@@ -1,0 +1,87 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --color-brand-50: #eef7f2;
+  --color-brand-100: #d9ede1;
+  --color-brand-200: #b7dcc6;
+  --color-brand-300: #86c3a3;
+  --color-brand-400: #53a47c;
+  --color-brand-500: #31855f;
+  --color-brand-600: #246a4c;
+  --color-brand-700: #1d553e;
+  --color-brand-800: #194433;
+  --color-brand-900: #15382b;
+}
+
+@layer base {
+  * {
+    @apply border-slate-200 dark:border-slate-700/70;
+  }
+
+  html {
+    @apply antialiased;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    margin: 0;
+    min-width: 320px;
+    min-height: 100vh;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-500;
+  }
+
+  ::selection {
+    @apply bg-brand-200/70 text-brand-900;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(148 163 184 / 0.5) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: rgb(148 163 184 / 0.5);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  .checkerboard {
+    background-image:
+      linear-gradient(45deg, rgb(148 163 184 / 0.12) 25%, transparent 25%),
+      linear-gradient(-45deg, rgb(148 163 184 / 0.12) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, rgb(148 163 184 / 0.12) 75%),
+      linear-gradient(-45deg, transparent 75%, rgb(148 163 184 / 0.12) 75%);
+    background-size: 16px 16px;
+    background-position:
+      0 0,
+      0 8px,
+      8px -8px,
+      -8px 0;
+  }
+
+  .canvas-grid {
+    background-image: radial-gradient(rgb(100 116 139 / 0.22) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+}
