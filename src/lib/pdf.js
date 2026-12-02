@@ -1,5 +1,6 @@
 import * as pdfjs from 'pdfjs-dist'
 import { PDFDocument } from 'pdf-lib'
+import { suggestFontFamily } from '../utils/pdfFonts.js'
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -84,12 +85,13 @@ function composeTransform(m1, m2) {
  * PDF user space) to a box normalised to the displayed page. OCR results can
  * reuse this with synthetic raw items.
  */
-export function mapRawItemToDisplay(viewport, item) {
+export function mapRawItemToDisplay(viewport, item, styles = null) {
   const matrix = composeTransform(viewport.transform, item.transform)
   const fontSize = Math.hypot(matrix[0], matrix[1]) || Math.hypot(matrix[2], matrix[3]) || 12
   const width = Math.max(item.width || fontSize * item.str.length * 0.5, 1)
   const height = Math.max(item.height || fontSize * 1.2, fontSize * 1.05)
   const clamp01 = (value) => Math.min(1, Math.max(0, value))
+  const style = styles && item.fontName ? styles[item.fontName] : null
   return {
     text: item.str,
     fontSize,
@@ -97,6 +99,10 @@ export function mapRawItemToDisplay(viewport, item) {
     y: clamp01((matrix[5] - height) / viewport.height),
     w: clamp01(width / viewport.width),
     h: clamp01(height / viewport.height),
+    fontName: item.fontName ?? null,
+    // pdf.js maps to a generic family; translate to this app's supported keys.
+    pdfFontFamily: style?.fontFamily ?? null,
+    fontFamily: style ? suggestFontFamily(style.fontFamily) : null,
   }
 }
 
@@ -113,7 +119,7 @@ export async function getPositionedTextItems(pdf, pageNumber, rotation = 0, extr
   const content = await page.getTextContent()
   const native = content.items
     .filter((item) => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))
-    .map((item) => mapRawItemToDisplay(viewport, item))
+    .map((item) => mapRawItemToDisplay(viewport, item, content.styles))
   if (native.length) return native
   return (extraRawItems || [])
     .filter((item) => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))

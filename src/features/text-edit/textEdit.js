@@ -46,7 +46,7 @@ export function makeTextReplacement(item, displayedPage) {
     ),
     h: clamp(item.h + padY * 2, 0.012, 0.9),
     fontSize: Math.round(item.fontSize * 10) / 10,
-    fontFamily: 'Helvetica',
+    fontFamily: item.fontFamily || 'Helvetica',
     fontWeight: 400,
     align: 'left',
     color: '#0f172a',
