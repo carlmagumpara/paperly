@@ -126,6 +126,51 @@ export function EditorWorkspace({
   const pendingImportRef = useRef(null)
   const initializedRef = useRef(false)
 
+  /* -------------------------------------------------------------------- OCR */
+
+  // OCR results keyed by `ocrKey(sourceId, sourcePageIndex)`.
+  const ocrResultsRef = useRef(ocrResults)
+  // Number of queued/in-flight OCR jobs; one shared Tesseract worker runs serially.
+  const ocrPendingRef = useRef(0)
+  const ocrChainRef = useRef(Promise.resolve())
+
+  /** Update OCR results synchronously (ref + state) so async readers see fresh data. */
+  const setOcrResultsSync = useCallback((updater) => {
+    const next = typeof updater === 'function' ? updater(ocrResultsRef.current) : updater
+    ocrResultsRef.current = next
+    setOcrResults(next)
+  }, [])
+
+  const finishOcrJob = useCallback(() => {
+    ocrPendingRef.current = Math.max(0, ocrPendingRef.current - 1)
+    if (ocrPendingRef.current === 0) {
+      setOcrRunning(false)
+      setOcrProgress(null)
+    }
+  }, [])
+
+  /** Serialize OCR jobs so concurrent imports never share the worker at once. */
+  const queueOcrJob = useCallback(
+    (job) => {
+      ocrPendingRef.current += 1
+      setOcrRunning(true)
+      setOcrProgress(null)
+      const task = ocrChainRef.current.then(job, job).then(
+        (value) => {
+          finishOcrJob()
+          return value
+        },
+        (error) => {
+          finishOcrJob()
+          throw error
+        },
+      )
+      ocrChainRef.current = task.catch(() => {})
+      return task
+    },
+    [finishOcrJob],
+  )
+
   /* ---------------------------------------------------------------- loading */
 
   const processFiles = useCallback(
@@ -159,6 +204,7 @@ export function EditorWorkspace({
         if (mode === 'open') {
           const previous = docRef.current
           if (previous) Object.values(previous.sources || {}).forEach(releaseSource)
+          setOcrResultsSync({})
           history.reset({ name: loaded[0].name, pages: newPages, sources })
           setCurrentPage(0)
           setSelectedPages([])
@@ -192,6 +238,26 @@ export function EditorWorkspace({
             'One PDF uses encryption that cannot be edited. It can be viewed, but not exported.',
           )
         }
+        // Automatically OCR scanned/image-only pages in the imported PDFs;
+        // pages that already have a searchable text layer are skipped.
+        // OCR runs in the background and can never fail the import itself.
+        queueOcrJob(async () => {
+          try {
+            const results = await runOcrOnDocument(
+              { pages: newPages, sources },
+              { onProgress: setOcrProgress },
+            )
+            const count = Object.keys(results).length
+            if (count) {
+              setOcrResultsSync((prev) => ({ ...prev, ...results }))
+              notifyRef.current?.success(
+                `OCR complete — ${count} scanned page${count === 1 ? '' : 's'} made searchable.`,
+              )
+            }
+          } catch (error) {
+            notifyRef.current?.error(`OCR failed: ${error?.message || 'unknown error'}`)
+          }
+        })
       } catch (error) {
         notifyRef.current?.error(error?.message || 'This PDF could not be opened.')
       } finally {
@@ -199,7 +265,7 @@ export function EditorWorkspace({
         setProgress(0)
       }
     },
-    [history, currentPage, onDocumentOpened],
+    [history, currentPage, onDocumentOpened, queueOcrJob, setOcrResultsSync],
   )
 
   useEffect(() => {
@@ -602,7 +668,7 @@ export function EditorWorkspace({
   }, [doc, splitRanges, ocrResults])
 
   const extractAllText = useCallback(
-    async (results = ocrResults) => {
+    async (results = ocrResultsRef.current) => {
       if (!doc) return ''
       const chunks = []
       for (let index = 0; index < doc.pages.length; index += 1) {
@@ -621,7 +687,7 @@ export function EditorWorkspace({
       }
       return chunks.join('\n\n')
     },
-    [doc, ocrResults],
+    [doc],
   )
 
   const handleExtractText = useCallback(async () => {
@@ -630,7 +696,9 @@ export function EditorWorkspace({
     setExtractLoading(true)
     setExtractedText('')
     try {
-      setExtractedText(await extractAllText())
+      // Wait for any in-flight (automatic or manual) OCR to finish first.
+      await ocrChainRef.current.catch(() => {})
+      setExtractedText(await extractAllText(ocrResultsRef.current))
     } catch (error) {
       notifyRef.current?.error(`Text extraction failed: ${error.message}`)
     } finally {
@@ -642,17 +710,18 @@ export function EditorWorkspace({
 
   const handleRunOcr = useCallback(
     async ({ reExtract = false } = {}) => {
-      if (!doc || ocrRunning) return
-      setOcrRunning(true)
-      setOcrProgress(null)
+      const currentDoc = docRef.current
+      if (!currentDoc || ocrPendingRef.current > 0) return
       try {
-        const results = await runOcrOnDocument(doc, {
-          skipKeys: new Set(Object.keys(ocrResults)),
-          onProgress: setOcrProgress,
+        const { count, merged } = await queueOcrJob(async () => {
+          const results = await runOcrOnDocument(currentDoc, {
+            skipKeys: new Set(Object.keys(ocrResultsRef.current)),
+            onProgress: setOcrProgress,
+          })
+          const merged = { ...ocrResultsRef.current, ...results }
+          setOcrResultsSync(merged)
+          return { count: Object.keys(results).length, merged }
         })
-        const merged = { ...ocrResults, ...results }
-        const count = Object.keys(results).length
-        setOcrResults(merged)
         if (count) {
           notifyRef.current?.success(`OCR complete — ${count} scanned page${count === 1 ? '' : 's'} made searchable.`)
         } else {
@@ -668,12 +737,9 @@ export function EditorWorkspace({
         }
       } catch (error) {
         notifyRef.current?.error(`OCR failed: ${error.message}`)
-      } finally {
-        setOcrRunning(false)
-        setOcrProgress(null)
       }
     },
-    [doc, ocrRunning, ocrResults, extractAllText],
+    [queueOcrJob, extractAllText, setOcrResultsSync],
   )
 
   /* -------------------------------------------------------------- lifecycle */
@@ -981,6 +1047,12 @@ export function EditorWorkspace({
         </span>
         <span className="hidden sm:inline">{meta.dimensions} · {meta.pageCount} pages</span>
         <span className="hidden md:inline">Page {currentPage + 1} · {Math.round(effectiveScale * 100)}% zoom</span>
+        {ocrRunning && (
+          <span className="flex items-center gap-1.5">
+            <LoadingSpinner size="xs" />
+            Running OCR{ocrProgress ? `… page ${ocrProgress.page} of ${ocrProgress.total}` : '…'}
+          </span>
+        )}
         <span className="ml-auto hidden lg:inline">V select · T text · H highlight · Ctrl+S save · Ctrl+F search</span>
       </footer>
 
