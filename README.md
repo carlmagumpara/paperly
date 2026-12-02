@@ -23,6 +23,7 @@ npm run preview
 - **Annotate**: text boxes, rectangles, ellipses, lines, freehand drawing, highlights, underlines, strikethroughs, sticky notes, signatures, images, stamps and dates.
 - **Edit overlays**: select, move, resize, retype and delete additions; style font, size, weight, colour, alignment, fill, stroke, opacity and stroke width.
 - **Extract text** from all searchable pages, copy it to the clipboard or download it as `.txt`.
+- **OCR** scanned/image-only pages in-browser (Tesseract.js WASM, no server): recognized text is searchable, extractable, editable, and embedded invisibly in exported PDFs.
 - **Edit original text**: click on a text run with the *Edit original text* tool (`M`). Its text is prefilled into a movable, editable overlay and a white cover hides the old characters. Both the cover and the replacement are embedded on export.
 - **Organise pages**: drag-and-drop reorder, rotate, duplicate, delete, insert blank pages, import/merge PDFs, split by ranges, extract/export selected pages.
 - **Export** a valid PDF with original pages preserved, rotations applied and all overlays embedded; exports are reopened in the browser to verify page count.
@@ -34,7 +35,8 @@ Original pages stay untouched in memory. Each page in the editor references a so
 
 ## Limits and privacy
 
-- Overlays are drawn **on top of** the original content. Arbitrary existing PDF text is not rewritten at the content-stream level: the *Edit original text* tool hides the old run with an opaque cover and embeds the edited copy as real text, but the original characters remain extractable/searchable inside the PDF. OCR is not included, so image-only PDFs have no editable or extractable text.
+- Overlays are drawn **on top of** the original content. Arbitrary existing PDF text is not rewritten at the content-stream level: the *Edit original text* tool hides the old run with an opaque cover and embeds the edited copy as real text, but the original characters remain extractable/searchable inside the PDF.
+- **OCR** for scanned/image-only PDFs runs entirely in your browser (Tesseract.js/WASM — no server, nothing uploaded). Use *Run OCR on scanned pages* in the Extract menu or the text-extraction dialog: recognized text becomes searchable, extractable and editable with *Edit original text*, and exported PDFs embed an invisible OCR text layer. OCR is recognition-on-top — the original scanned image is never altered or replaced, and recognition quality depends on scan quality.
 - Encryption that `pdf-lib` cannot parse is reported clearly: such documents can still be viewed, but export is unavailable.
 - File contents are never written to `localStorage` or sent to a server. Only the filename, page count, size and open date of recent documents are saved locally. Closing a document destroys render tasks and releases memory.
 - Only standard PDF fonts (Helvetica, Times, Courier) are used for embedded text; custom system fonts are not embedded.

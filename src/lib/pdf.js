@@ -80,30 +80,44 @@ function composeTransform(m1, m2) {
 }
 
 /**
+ * Map one raw pdf.js-style text item (`{ str, transform, width, height }` in
+ * PDF user space) to a box normalised to the displayed page. OCR results can
+ * reuse this with synthetic raw items.
+ */
+export function mapRawItemToDisplay(viewport, item) {
+  const matrix = composeTransform(viewport.transform, item.transform)
+  const fontSize = Math.hypot(matrix[0], matrix[1]) || Math.hypot(matrix[2], matrix[3]) || 12
+  const width = Math.max(item.width || fontSize * item.str.length * 0.5, 1)
+  const height = Math.max(item.height || fontSize * 1.2, fontSize * 1.05)
+  const clamp01 = (value) => Math.min(1, Math.max(0, value))
+  return {
+    text: item.str,
+    fontSize,
+    x: clamp01(matrix[4] / viewport.width),
+    y: clamp01((matrix[5] - height) / viewport.height),
+    w: clamp01(width / viewport.width),
+    h: clamp01(height / viewport.height),
+  }
+}
+
+/**
  * Searchable text items with boxes normalised to the displayed page. Used by
  * the "Edit original text" tool to place a cover and a replacement overlay.
+ *
+ * `extraRawItems` (synthetic pdf.js-style items, e.g. OCR results in PDF user
+ * space) are used only when the page has no searchable PDF text of its own.
  */
-export async function getPositionedTextItems(pdf, pageNumber, rotation = 0) {
+export async function getPositionedTextItems(pdf, pageNumber, rotation = 0, extraRawItems = []) {
   const page = await pdf.getPage(pageNumber)
   const viewport = page.getViewport({ scale: 1, rotation })
   const content = await page.getTextContent()
-  return content.items
+  const native = content.items
     .filter((item) => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))
-    .map((item) => {
-      const matrix = composeTransform(viewport.transform, item.transform)
-      const fontSize = Math.hypot(matrix[0], matrix[1]) || Math.hypot(matrix[2], matrix[3]) || 12
-      const width = Math.max(item.width || fontSize * item.str.length * 0.5, 1)
-      const height = Math.max(item.height || fontSize * 1.2, fontSize * 1.05)
-      const clamp01 = (value) => Math.min(1, Math.max(0, value))
-      return {
-        text: item.str,
-        fontSize,
-        x: clamp01(matrix[4] / viewport.width),
-        y: clamp01((matrix[5] - height) / viewport.height),
-        w: clamp01(width / viewport.width),
-        h: clamp01(height / viewport.height),
-      }
-    })
+    .map((item) => mapRawItemToDisplay(viewport, item))
+  if (native.length) return native
+  return (extraRawItems || [])
+    .filter((item) => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))
+    .map((item) => mapRawItemToDisplay(viewport, item))
 }
 
 export function isPasswordError(error) {

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { getPositionedTextItems } from '../../lib/pdf.js'
 
+const EMPTY = []
+
 /** Searchable text items with page-relative boxes, loaded for one page. */
-export function usePositionedTextItems(pdf, pageNumber, rotation, enabled) {
+export function usePositionedTextItems(pdf, pageNumber, rotation, enabled, extraRawItems = EMPTY) {
   const [items, setItems] = useState([])
 
   useEffect(() => {
@@ -11,7 +13,7 @@ export function usePositionedTextItems(pdf, pageNumber, rotation, enabled) {
       return undefined
     }
     let cancelled = false
-    getPositionedTextItems(pdf, pageNumber, rotation)
+    getPositionedTextItems(pdf, pageNumber, rotation, extraRawItems)
       .then((result) => {
         if (!cancelled) setItems(result)
       })
@@ -21,7 +23,7 @@ export function usePositionedTextItems(pdf, pageNumber, rotation, enabled) {
     return () => {
       cancelled = true
     }
-  }, [pdf, pageNumber, rotation, enabled])
+  }, [pdf, pageNumber, rotation, enabled, extraRawItems])
 
   return items
 }

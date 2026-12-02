@@ -20,6 +20,7 @@ export const PDFViewer = forwardRef(function PDFViewer(
     onPageChange,
     onViewportWidth,
     onMissingText,
+    ocrResults,
   },
   ref,
 ) {
@@ -112,6 +113,7 @@ export const PDFViewer = forwardRef(function PDFViewer(
               onCheckpoint={onCheckpoint}
               onToolConsumed={onToolConsumed}
               onMissingText={onMissingText}
+              ocrRawItems={page.blank ? undefined : ocrResults?.[`${page.sourceId}:${page.sourcePageIndex}`]?.words}
               registerElement={(pageIndex, node) => {
                 elementsRef.current[pageIndex] = node
               }}

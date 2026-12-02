@@ -12,6 +12,7 @@ import {
   Moon,
   PanelLeft,
   Save,
+  ScanSearch,
   Scissors,
   Settings2,
   Sun,
@@ -57,6 +58,7 @@ import { PDFViewer } from '../features/pdf-viewer/PDFViewer.jsx'
 import { PageNavigation } from '../features/pdf-viewer/PageNavigation.jsx'
 import { SearchBar } from '../features/pdf-viewer/SearchBar.jsx'
 import { getPageTextItems } from '../lib/pdf.js'
+import { runOcrOnDocument, terminateOcrWorker } from '../features/ocr/ocr.js'
 import { createAnnotation } from '../utils/annotations.js'
 import { displayDimensions } from '../utils/coordinates.js'
 import { clamp, downloadBlob, parsePageRanges, readFileAsDataUrl, safeName } from '../utils/helpers.js'
@@ -101,6 +103,9 @@ export function EditorWorkspace({
   const [textExtractOpen, setTextExtractOpen] = useState(false)
   const [extractedText, setExtractedText] = useState('')
   const [extractLoading, setExtractLoading] = useState(false)
+  const [ocrResults, setOcrResults] = useState({})
+  const [ocrRunning, setOcrRunning] = useState(false)
+  const [ocrProgress, setOcrProgress] = useState(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [passwordValue, setPasswordValue] = useState('')
   const [passwordError, setPasswordError] = useState('')
@@ -223,8 +228,14 @@ export function EditorWorkspace({
           if (page.blank) continue
           const source = doc.sources[page.sourceId]
           if (!source?.renderPdf) continue
-          const items = await getPageTextItems(source.renderPdf, page.sourcePageIndex + 1)
+          let items = await getPageTextItems(source.renderPdf, page.sourcePageIndex + 1)
           if (cancelled) break
+          if (!items.length) {
+            // Fall back to in-browser OCR results for scanned pages.
+            const ocr = ocrResults[`${page.sourceId}:${page.sourcePageIndex}`]
+            const ocrText = ocr?.text?.trim()
+            if (ocrText) items = [ocrText]
+          }
           for (const item of items) {
             if (item.toLowerCase().includes(needle)) {
               found.push({
@@ -248,7 +259,7 @@ export function EditorWorkspace({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [searchQuery, doc])
+  }, [searchQuery, doc, ocrResults])
 
   const navigateResult = useCallback(
     (step) => {
@@ -521,6 +532,7 @@ export function EditorWorkspace({
           pageIndices: indices,
           includeAnnotations,
           onProgress: setProgress,
+          ocrResults,
         })
         const blob = new Blob([bytes], { type: 'application/pdf' })
         downloadBlob(blob, `${filename}.pdf`)
@@ -543,7 +555,7 @@ export function EditorWorkspace({
         setProgress(0)
       }
     },
-    [doc],
+    [doc, ocrResults],
   )
 
   const quickSave = useCallback(() => {
@@ -573,7 +585,7 @@ export function EditorWorkspace({
       for (let index = 0; index < ranges.length; index += 1) {
         const { start, end } = ranges[index]
         const indices = Array.from({ length: end - start + 1 }, (_, offset) => start + offset)
-        const bytes = await buildPdf(doc, { pageIndices: indices, onProgress: setProgress })
+        const bytes = await buildPdf(doc, { pageIndices: indices, onProgress: setProgress, ocrResults })
         downloadBlob(
           new Blob([bytes], { type: 'application/pdf' }),
           `${safeName(doc.name)}-part-${index + 1}.pdf`,
@@ -587,7 +599,30 @@ export function EditorWorkspace({
       setBusy(false)
       setProgress(0)
     }
-  }, [doc, splitRanges])
+  }, [doc, splitRanges, ocrResults])
+
+  const extractAllText = useCallback(
+    async (results = ocrResults) => {
+      if (!doc) return ''
+      const chunks = []
+      for (let index = 0; index < doc.pages.length; index += 1) {
+        const page = doc.pages[index]
+        const source = page.blank ? null : doc.sources[page.sourceId]
+        if (!source?.renderPdf) continue
+        const items = await getPageTextItems(source.renderPdf, page.sourcePageIndex + 1)
+        if (items.length) {
+          chunks.push(`--- Page ${index + 1} ---\n${items.join('\n')}`)
+          continue
+        }
+        // Fall back to in-browser OCR for scanned/image-only pages.
+        const ocr = results[`${page.sourceId}:${page.sourcePageIndex}`]
+        const ocrText = ocr?.text?.trim()
+        if (ocrText) chunks.push(`--- Page ${index + 1} ---\n${ocrText}`)
+      }
+      return chunks.join('\n\n')
+    },
+    [doc, ocrResults],
+  )
 
   const handleExtractText = useCallback(async () => {
     if (!doc) return
@@ -595,24 +630,55 @@ export function EditorWorkspace({
     setExtractLoading(true)
     setExtractedText('')
     try {
-      const chunks = []
-      for (let index = 0; index < doc.pages.length; index += 1) {
-        const page = doc.pages[index]
-        const source = page.blank ? null : doc.sources[page.sourceId]
-        if (source?.renderPdf) {
-          const items = await getPageTextItems(source.renderPdf, page.sourcePageIndex + 1)
-          if (items.length) chunks.push(`--- Page ${index + 1} ---\n${items.join('\n')}`)
-        }
-      }
-      setExtractedText(chunks.join('\n\n'))
+      setExtractedText(await extractAllText())
     } catch (error) {
       notifyRef.current?.error(`Text extraction failed: ${error.message}`)
     } finally {
       setExtractLoading(false)
     }
-  }, [doc])
+  }, [doc, extractAllText])
+
+  /* -------------------------------------------------------------------- OCR */
+
+  const handleRunOcr = useCallback(
+    async ({ reExtract = false } = {}) => {
+      if (!doc || ocrRunning) return
+      setOcrRunning(true)
+      setOcrProgress(null)
+      try {
+        const results = await runOcrOnDocument(doc, {
+          skipKeys: new Set(Object.keys(ocrResults)),
+          onProgress: setOcrProgress,
+        })
+        const merged = { ...ocrResults, ...results }
+        const count = Object.keys(results).length
+        setOcrResults(merged)
+        if (count) {
+          notifyRef.current?.success(`OCR complete — ${count} scanned page${count === 1 ? '' : 's'} made searchable.`)
+        } else {
+          notifyRef.current?.info('No scanned pages needing OCR were found.')
+        }
+        if (reExtract) {
+          setExtractLoading(true)
+          try {
+            setExtractedText(await extractAllText(merged))
+          } finally {
+            setExtractLoading(false)
+          }
+        }
+      } catch (error) {
+        notifyRef.current?.error(`OCR failed: ${error.message}`)
+      } finally {
+        setOcrRunning(false)
+        setOcrProgress(null)
+      }
+    },
+    [doc, ocrRunning, ocrResults, extractAllText],
+  )
 
   /* -------------------------------------------------------------- lifecycle */
+
+  useEffect(() => () => { terminateOcrWorker() }, [])
 
   const requestClose = useCallback(() => {
     setConfirm({
@@ -787,6 +853,13 @@ export function EditorWorkspace({
               { id: 'split', label: 'Split by page ranges', icon: Scissors, onClick: () => setSplitOpen(true) },
               { id: 'extract', label: 'Extract selected pages', icon: Download, disabled: !selectedPages.length, onClick: () => exportPages(selectedPages, 'extracted') },
               { id: 'extract-text', label: 'Extract all text', icon: FileText, onClick: handleExtractText },
+              {
+                id: 'run-ocr',
+                label: ocrRunning ? 'Running OCR…' : 'Run OCR on scanned pages',
+                icon: ScanSearch,
+                disabled: ocrRunning,
+                onClick: () => handleRunOcr(),
+              },
               { separator: true },
               { id: 'fullscreen', label: 'Toggle fullscreen', icon: Expand, onClick: toggleFullscreen },
               { id: 'settings', label: 'Settings & shortcuts', icon: Settings2, onClick: () => setSettingsOpen(true) },
@@ -879,8 +952,9 @@ export function EditorWorkspace({
             onPageChange={setCurrentPage}
             onViewportWidth={handleViewportWidth}
             onMissingText={() =>
-              notifyRef.current?.warning('No searchable text at that position. Try another spot or enable OCR first.')
+              notifyRef.current?.warning('No searchable text at that position. Try another spot, or run OCR on scanned pages first.')
             }
+            ocrResults={ocrResults}
           />
         </main>
 
@@ -1065,6 +1139,9 @@ export function EditorWorkspace({
         text={extractedText}
         loading={extractLoading}
         filename={doc.name}
+        ocrRunning={ocrRunning}
+        ocrProgress={ocrProgress}
+        onRunOcr={() => handleRunOcr({ reExtract: true })}
       />
 
       <Modal

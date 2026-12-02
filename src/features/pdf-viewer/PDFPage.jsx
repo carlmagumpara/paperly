@@ -24,6 +24,7 @@ export function PDFPage({
   onCheckpoint,
   onToolConsumed,
   onMissingText,
+  ocrRawItems,
   registerElement,
   index,
 }) {
@@ -46,6 +47,7 @@ export function PDFPage({
     pageNumber,
     rotation,
     inView && !page.blank,
+    ocrRawItems,
   )
 
   return (

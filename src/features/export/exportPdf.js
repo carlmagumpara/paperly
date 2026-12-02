@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts, LineCapStyle, degrees, rgb } from 'pdf-lib'
-import { loadRenderDocument } from '../../lib/pdf.js'
+import { loadRenderDocument, mapRawItemToDisplay } from '../../lib/pdf.js'
 import { displayDimensions, displayRectToPdf, displayToPdf, contentRotation } from '../../utils/coordinates.js'
 import { isPath, supportsFill } from '../../utils/annotations.js'
 import { pageDimensions, totalRotation } from '../editor/editorModel.js'
@@ -52,7 +52,7 @@ function wrapText(text, font, size, maxWidth) {
   return lines
 }
 
-function drawTextAnnotation(page, ann, dims, rotation, font, options = {}) {
+export function drawTextAnnotation(page, ann, dims, rotation, font, options = {}) {
   const fontSize = Math.max(4, ann.fontSize || 14)
   const boxWidth = Math.max(ann.w * dims.width, fontSize)
   const lineHeight = fontSize * 1.25
@@ -207,7 +207,17 @@ async function drawAnnotation(page, ann, dims, rotation, cache) {
  * Annotations are drawn into pdf-lib's unrotated coordinate space using the
  * same normalized display coordinates the editor uses on screen.
  */
-export async function buildPdf(state, { pageIndices, includeAnnotations = true, onProgress } = {}) {
+/** Build a pdf.js-style viewport object for a pdf-lib page + total rotation. */
+function pdfViewportFor(display, rotation) {
+  const W = display.width
+  const H = display.height
+  const r = ((rotation % 360) + 360) % 360
+  const transform =
+    r === 90 ? [0, 1, 1, 0, 0, 0] : r === 180 ? [-1, 0, 0, 1, W, 0] : r === 270 ? [0, -1, -1, 0, W, H] : [1, 0, 0, -1, 0, H]
+  return { width: W, height: H, transform }
+}
+
+export async function buildPdf(state, { pageIndices, includeAnnotations = true, onProgress, ocrResults, embedOcr = true } = {}) {
   const out = await PDFDocument.create()
   const indices = pageIndices || state.pages.map((_, index) => index)
   if (!indices.length) throw new Error('There are no pages to export.')
@@ -257,6 +267,40 @@ export async function buildPdf(state, { pageIndices, includeAnnotations = true, 
       const display = displayDimensions(dims, rotation)
       for (const annotation of record.annotations) {
         await drawAnnotation(page, annotation, display, rotation, cache)
+      }
+    }
+
+    // Embed an invisible OCR text layer for scanned pages (searchable PDF).
+    if (embedOcr && ocrResults && !record.blank) {
+      const ocr = ocrResults[`${record.sourceId}:${record.sourcePageIndex}`]
+      if (ocr?.words?.length) {
+        const dims = { width: page.getWidth(), height: page.getHeight() }
+        const display = displayDimensions(dims, rotation)
+        const viewport = pdfViewportFor(display, rotation)
+        const font = await cache.getFont(StandardFonts.Helvetica)
+        for (const raw of ocr.words) {
+          if (typeof raw?.str !== 'string' || !raw.str.trim() || !Array.isArray(raw.transform)) continue
+          const mapped = mapRawItemToDisplay(viewport, raw)
+          drawTextAnnotation(
+            page,
+            {
+              text: mapped.text,
+              x: mapped.x,
+              y: mapped.y,
+              w: mapped.w,
+              h: mapped.h,
+              fontSize: Math.max(1, mapped.fontSize),
+              fontFamily: 'Helvetica',
+              fontWeight: 400,
+              align: 'left',
+              color: '#000000',
+            },
+            display,
+            rotation,
+            font,
+            { opacity: 0 },
+          )
+        }
       }
     }
 
